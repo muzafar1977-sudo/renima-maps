@@ -253,12 +253,17 @@ class Collect(osmium.SimpleHandler):
         self.names = [[] for _ in nc]
         self.hazards = []
         self.way_centers = {}
+        # every roundabout of the province in full (junction=roundabout / circular ways, mini roundabout points):
+        # the app draws them as circles from zoom 14 (the tiles join their short rings with the roads coming in)
+        self.roundabouts = []
 
     def node(self, n):
         t = {k: v for k, v in n.tags}
         if not t:
             return
         lat, lon = n.location.lat, n.location.lon
+        if t.get("highway") == "mini_roundabout":
+            self.roundabouts.append({"type": "node", "id": n.id, "lat": round(lat, 7), "lon": round(lon, 7), "tags": t})
         if "traffic_calming" in t or t.get("barrier") == "checkpoint" or t.get("military") == "checkpoint" or t.get("police") == "checkpoint":
             self.hazards.append({"type": "node", "id": n.id, "lat": round(lat, 7), "lon": round(lon, 7), "tags": t})
         if "name" in t and any(k in t for k in NAME_KEYS):
@@ -299,6 +304,8 @@ class Collect(osmium.SimpleHandler):
                 hit = {i for i, c in enumerate(self.rc) if box_hits(c, ok[0][1], ok[0][2], ok[0][1], ok[0][2])}
             for i in hit:
                 self.roads[i].append(el)
+            if t.get("junction") in ("roundabout", "circular"):
+                self.roundabouts.append(el)  # all its points, never simplified
         if named:
             lat, lon = (s + n_) / 2, (w_ + e) / 2  # Overpass "out center": the middle of the way's box
             el = {"type": "way", "id": w.id, "center": {"lat": round(lat, 7), "lon": round(lon, 7)}, "tags": t}
@@ -337,7 +344,9 @@ def build_one(p, args, version):
     if args.planetiler:
         run(["java", f"-Xmx{args.memory}", "-jar", args.planetiler, f"--osm-path={pbf}", f"--output={tiles}", "--force",
              f"--bounds={bbox}", "--maxzoom=14", "--download", f"--download-dir={args.sources}",
-             "--languages=ckb,ku,ar,en,fa,tr", "--nodemap-type=sparsearray", "--storage=ram"])
+             "--languages=ckb,ku,ar,en,fa,tr", "--nodemap-type=sparsearray", "--storage=ram",
+             # roundabouts (and every other short curve) keep their exact shape at zoom 14 (no simplifying there)
+             "--simplify-tolerance-at-max-zoom=0"])
     rc, nc = cells(p, ROAD_STEP), cells(p, NAME_STEP)
     h = Collect(rc, nc)
     h.apply_file(pbf if os.path.exists(pbf) else args.pbf, locations=True, idx="flex_mem")
@@ -346,7 +355,7 @@ def build_one(p, args, version):
     info = {"format": FORMAT, "id": p["id"], "version": version, "built": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "source": args.source_note, "bbox": [p["south"], p["west"], p["north"], p["east"]],
             "roadAreas": len(rc), "nameAreas": len(nc), "roads": sum(len(r) for r in h.roads), "names": sum(len(n) for n in h.names),
-            "hazards": len(h.hazards)}
+            "hazards": len(h.hazards), "roundabouts": len(h.roundabouts)}
     with zipfile.ZipFile(out, "w") as z:
         if os.path.exists(tiles):
             z.write(tiles, "tiles.pmtiles", compress_type=zipfile.ZIP_STORED)  # the tiles are compressed already
@@ -355,9 +364,10 @@ def build_one(p, args, version):
         for i, n in enumerate(h.names):
             z.writestr(f"cells/names_{i}.json", answer(n), compress_type=zipfile.ZIP_DEFLATED)
         z.writestr("hazards.json", answer(h.hazards), compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr("roundabouts.json", answer(h.roundabouts), compress_type=zipfile.ZIP_DEFLATED)
         z.writestr("info.json", json.dumps(info, ensure_ascii=False, indent=1))
     entry = {"file": os.path.basename(out), "size": os.path.getsize(out), "sha256": sha256(out), "built": info["built"],
-             "tiles": os.path.exists(tiles), "roads": info["roads"], "names": info["names"], "minutes": round((time.time() - t0) / 60, 1)}
+             "tiles": os.path.exists(tiles), "roads": info["roads"], "names": info["names"], "roundabouts": info["roundabouts"], "minutes": round((time.time() - t0) / 60, 1)}
     print(json.dumps({p["id"]: entry}), flush=True)
     return entry
 
