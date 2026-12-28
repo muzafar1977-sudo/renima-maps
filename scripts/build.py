@@ -254,7 +254,7 @@ class Collect(osmium.SimpleHandler):
         self.hazards = []
         self.way_centers = {}
         # every roundabout of the province in full (junction=roundabout / circular ways, mini roundabout points):
-        # the app draws them as circles from zoom 14 (the tiles join their short rings with the roads coming in)
+        # the app draws them as circles from zoom 12, above the roads (the tiles have no roundabout of their own)
         self.roundabouts = []
 
     def node(self, n):
@@ -262,7 +262,8 @@ class Collect(osmium.SimpleHandler):
         if not t:
             return
         lat, lon = n.location.lat, n.location.lon
-        if t.get("highway") == "mini_roundabout":
+        # a roundabout mapped as one point: highway=mini_roundabout, or junction=roundabout / circular on the node
+        if t.get("highway") == "mini_roundabout" or t.get("junction") in ("roundabout", "circular"):
             self.roundabouts.append({"type": "node", "id": n.id, "lat": round(lat, 7), "lon": round(lon, 7), "tags": t})
         if "traffic_calming" in t or t.get("barrier") == "checkpoint" or t.get("military") == "checkpoint" or t.get("police") == "checkpoint":
             self.hazards.append({"type": "node", "id": n.id, "lat": round(lat, 7), "lon": round(lon, 7), "tags": t})
@@ -277,7 +278,7 @@ class Collect(osmium.SimpleHandler):
         t = {k: v for k, v in w.tags}
         hw = t.get("highway")
         named = "name" in t and any(k in t for k in NAME_KEYS)
-        if hw not in ROAD_TYPES and not named:
+        if hw not in ROAD_TYPES and not named and t.get("junction") not in ("roundabout", "circular"):
             return
         pts = []
         for nd in w.nodes:
@@ -290,6 +291,10 @@ class Collect(osmium.SimpleHandler):
             return
         s = min(p[1] for p in ok); n_ = max(p[1] for p in ok)
         w_ = min(p[2] for p in ok); e = max(p[2] for p in ok)
+        # every roundabout way in full, whatever its road class (also one without a highway type of the road list)
+        if t.get("junction") in ("roundabout", "circular") and len(ok) >= 2:
+            self.roundabouts.append({"type": "way", "id": w.id, "nodes": [p[0] for p in pts],
+                                     "geometry": [None if p[1] is None else {"lat": round(p[1], 7), "lon": round(p[2], 7)} for p in pts], "tags": t})
         if hw in ROAD_TYPES and len(pts) >= 2:
             el = {"type": "way", "id": w.id, "nodes": [p[0] for p in pts],
                   "geometry": [None if p[1] is None else {"lat": round(p[1], 7), "lon": round(p[2], 7)} for p in pts], "tags": t}
@@ -304,8 +309,7 @@ class Collect(osmium.SimpleHandler):
                 hit = {i for i, c in enumerate(self.rc) if box_hits(c, ok[0][1], ok[0][2], ok[0][1], ok[0][2])}
             for i in hit:
                 self.roads[i].append(el)
-            if t.get("junction") in ("roundabout", "circular"):
-                self.roundabouts.append(el)  # all its points, never simplified
+
         if named:
             lat, lon = (s + n_) / 2, (w_ + e) / 2  # Overpass "out center": the middle of the way's box
             el = {"type": "way", "id": w.id, "center": {"lat": round(lat, 7), "lon": round(lon, 7)}, "tags": t}
